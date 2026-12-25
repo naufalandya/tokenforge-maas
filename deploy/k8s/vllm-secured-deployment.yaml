@@ -1,0 +1,268 @@
+# TokenForge Sovereign Model Serving — Hardened vLLM Kubernetes Manifest
+#
+# Supply-Chain & Runtime Defenses Enforced:
+#   1. weights-attestation-gate initContainer verifies SafeTensors headers, rejects
+#      unsafe Pickle (.pkl/.pt/.bin) files, and checks the Ed25519 Merkle root
+#      signature BEFORE mounting attested weights read-only into vLLM.
+#   2. Strict container sandboxing: seccompProfile Localhost (model-jail/strict-inference.json),
+#      readOnlyRootFilesystem: true, non-root UID 10001, drop ALL Linux capabilities,
+#      and --trust-remote-code=false.
+#   3. Strict zero-egress NetworkPolicy eliminating DNS exfiltration, metadata SSRF,
+#      and outbound model-weight or prompt exfiltration.
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tokenforge-inference
+  labels:
+    app.kubernetes.io/part-of: tokenforge-maas
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: vllm-sovereign-sa
+  namespace: tokenforge-inference
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: weights-attestation-policy
+  namespace: tokenforge-inference
+data:
+  policy.json: |
+    {
+      "require_safetensors_only": true,
+      "forbidden_extensions": [".pkl", ".pickle", ".pt", ".pth", ".bin", ".ckpt"],
+      "require_ed25519_certificate": true,
+      "certificate_filename": "tokenforge-release-cert.json",
+      "max_header_bytes": 104857600,
+      "enforce_merkle_root": true
+    }
+  # Replace with your organization's offline HSM-backed Ed25519 release public key in production
+  release_signing_ed25519.pub: |
+    -----BEGIN PUBLIC KEY-----
+    MCowBQYDK2VwAyEATokenForgeSovereignReleaseVerificationKey000000=
+    -----END PUBLIC KEY-----
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vllm-qwen25-7b-sovereign
+  namespace: tokenforge-inference
+  labels:
+    app.kubernetes.io/name: vllm-qwen25-7b-sovereign
+    app.kubernetes.io/component: inference-runtime
+    app.kubernetes.io/part-of: tokenforge-maas
+    tokenforge.ai/enforcement-profile: regulated-fsi
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: vllm-qwen25-7b-sovereign
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: vllm-qwen25-7b-sovereign
+        app.kubernetes.io/component: inference-runtime
+        app.kubernetes.io/part-of: tokenforge-maas
+        tokenforge.ai/enforcement-profile: regulated-fsi
+      annotations:
+        tokenforge.ai/attestation-gate: "weights-attestation-gate:1.0.0"
+        tokenforge.ai/seccomp-profile: "model-jail/strict-inference.json"
+    spec:
+      serviceAccountName: vllm-sovereign-sa
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: Localhost
+          localhostProfile: model-jail/strict-inference.json
+      initContainers:
+        - name: weights-attestation-gate
+          image: ghcr.io/naufalandya/weights-attestation-gate:1.0.0
+          imagePullPolicy: IfNotPresent
+          args:
+            - "verify"
+            - "--model-dir=/staged-models/qwen2.5-7b-instruct-awq"
+            - "--output-dir=/attested-models/qwen2.5-7b-instruct-awq"
+            - "--policy=/etc/tokenforge/policy.json"
+            - "--ed25519-pubkey=/etc/tokenforge/release_signing_ed25519.pub"
+            - "--require-safetensors"
+            - "--fail-closed"
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: Localhost
+              localhostProfile: model-jail/strict-inference.json
+          resources:
+            requests:
+              cpu: "500m"
+              memory: "512Mi"
+            limits:
+              cpu: "2"
+              memory: "2Gi"
+          volumeMounts:
+            - name: staged-model-pvc
+              mountPath: /staged-models
+              readOnly: true
+            - name: attested-weights
+              mountPath: /attested-models
+            - name: attestation-policy
+              mountPath: /etc/tokenforge
+              readOnly: true
+            - name: tmp-scratch
+              mountPath: /tmp
+      containers:
+        - name: vllm
+          image: vllm/vllm-openai:v0.7.3
+          imagePullPolicy: IfNotPresent
+          args:
+            - "--model=/models/qwen2.5-7b-instruct-awq"
+            - "--served-model-name=qwen2.5-7b-id"
+            - "--load-format=safetensors"
+            - "--quantization=awq"
+            - "--host=0.0.0.0"
+            - "--port=8000"
+            - "--max-model-len=8192"
+            - "--gpu-memory-utilization=0.90"
+            - "--disable-log-requests"
+          env:
+            - name: HF_HUB_OFFLINE
+              value: "1"
+            - name: TRANSFORMERS_OFFLINE
+              value: "1"
+            - name: DO_NOT_TRACK
+              value: "1"
+            - name: VLLM_NO_USAGE_STATS
+              value: "1"
+            - name: VLLM_ALLOW_REMOTE_CODE
+              value: "0"
+            - name: TMPDIR
+              value: "/tmp"
+            - name: HOME
+              value: "/tmp"
+          ports:
+            - name: http-vllm
+              containerPort: 8000
+              protocol: TCP
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: Localhost
+              localhostProfile: model-jail/strict-inference.json
+          resources:
+            requests:
+              cpu: "4"
+              memory: "16Gi"
+              nvidia.com/gpu: "1"
+            limits:
+              cpu: "8"
+              memory: "24Gi"
+              nvidia.com/gpu: "1"
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http-vllm
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http-vllm
+            initialDelaySeconds: 60
+            periodSeconds: 20
+            timeoutSeconds: 5
+          volumeMounts:
+            # Mounted strictly read-only AFTER weights-attestation-gate succeeds
+            - name: attested-weights
+              mountPath: /models
+              readOnly: true
+            - name: tmp-scratch
+              mountPath: /tmp
+            - name: dshm
+              mountPath: /dev/shm
+      volumes:
+        - name: staged-model-pvc
+          persistentVolumeClaim:
+            claimName: tokenforge-staged-models-pvc
+            readOnly: true
+        - name: attested-weights
+          emptyDir:
+            sizeLimit: 24Gi
+        - name: attestation-policy
+          configMap:
+            name: weights-attestation-policy
+            defaultMode: 0444
+        - name: tmp-scratch
+          emptyDir:
+            sizeLimit: 2Gi
+        - name: dshm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 4Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vllm-qwen25-7b
+  namespace: tokenforge-inference
+  labels:
+    app.kubernetes.io/name: vllm-qwen25-7b-sovereign
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: vllm-qwen25-7b-sovereign
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http-vllm
+      protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: vllm-zero-egress
+  namespace: tokenforge-inference
+  labels:
+    app.kubernetes.io/part-of: tokenforge-maas
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: inference-runtime
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              app.kubernetes.io/part-of: tokenforge-maas
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/component: security-engine
+      ports:
+        - protocol: TCP
+          port: 8000
+  # ZERO EGRESS: blocks all outbound internet, DNS exfiltration, and cloud metadata access.
+  egress: []

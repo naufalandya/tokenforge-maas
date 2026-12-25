@@ -1,0 +1,79 @@
+# syntax=docker/dockerfile:1.7
+# TokenForge Security Engine & 6-View Command Center — Multi-Stage Production Build
+# Build context: repository root (tokenforge-maas/)
+#   docker build -f deploy/Dockerfile.backend -t tokenforge-security-engine:1.0.0 .
+
+# -----------------------------------------------------------------------------
+# Stage 1: Build 6-View React + TypeScript Command Center (web/dist)
+# -----------------------------------------------------------------------------
+FROM node:22-alpine AS web-builder
+
+WORKDIR /build/web
+
+COPY web/package.json web/package-lock.json* ./
+RUN if [ -f package-lock.json ]; then \
+      npm ci --no-audit --no-fund; \
+    else \
+      npm install --no-audit --no-fund; \
+    fi
+
+COPY web/ ./
+RUN npm run build
+
+# -----------------------------------------------------------------------------
+# Stage 2: Build Python 3.13 virtualenv with TokenForge runtime dependencies
+# -----------------------------------------------------------------------------
+FROM python:3.13-slim AS py-builder
+
+ENV PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+WORKDIR /build/backend
+
+RUN python -m venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+
+COPY backend/pyproject.toml ./
+COPY backend/src ./src
+
+RUN pip install --upgrade pip setuptools wheel && \
+    pip install --no-cache-dir .
+
+# -----------------------------------------------------------------------------
+# Stage 3: Hardened non-root runtime serving FastAPI + static web/dist
+# -----------------------------------------------------------------------------
+FROM python:3.13-slim AS runtime
+
+LABEL org.opencontainers.image.title="tokenforge-security-engine" \
+      org.opencontainers.image.description="TokenForge Sovereign MaaS/TaaS Security Engine & Command Center" \
+      org.opencontainers.image.version="1.0.0"
+
+ENV PATH="/opt/venv/bin:$PATH" \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    TOKENFORGE_WEB_DIST="/app/web/dist" \
+    TOKENFORGE_DB_PATH="/var/lib/tokenforge/tokenforge.db" \
+    TOKENFORGE_WORM_PATH="/var/lib/tokenforge/worm_audit.jsonl" \
+    TOKENFORGE_KEY_DIR="/var/lib/tokenforge/keys" \
+    TOKENFORGE_DEFAULT_BACKEND="mock"
+
+RUN groupadd --gid 10001 tokenforge && \
+    useradd --uid 10001 --gid 10001 --create-home --shell /usr/sbin/nologin tokenforge && \
+    mkdir -p /app/web/dist /var/lib/tokenforge/keys && \
+    chown -R 10001:10001 /app /var/lib/tokenforge
+
+WORKDIR /app
+
+COPY --from=py-builder --chown=10001:10001 /opt/venv /opt/venv
+COPY --from=web-builder --chown=10001:10001 /build/web/dist /app/web/dist
+
+USER 10001:10001
+
+EXPOSE 8080
+
+VOLUME ["/var/lib/tokenforge"]
+
+HEALTHCHECK --interval=15s --timeout=5s --start-period=15s --retries=3 \
+  CMD python -c "import sys, urllib.request; r = urllib.request.urlopen('http://127.0.0.1:8080/api/v1/health', timeout=3); sys.exit(0 if r.status == 200 else 1)"
+
+CMD ["uvicorn", "tokenforge.interfaces.http.app:app", "--host", "0.0.0.0", "--port", "8080", "--workers", "1", "--proxy-headers", "--forwarded-allow-ips=*"]

@@ -1,0 +1,45 @@
+# syntax=docker/dockerfile:1.7
+# TokenForge Go 1.25 Edge Data Plane — Static Binary Multi-Stage Build
+# Build context: repository root (tokenforge-maas/)
+#   docker build -f deploy/Dockerfile.gateway -t tokenforge-gateway:1.0.0 .
+
+# -----------------------------------------------------------------------------
+# Stage 1: Compile zero-dependency static Go 1.25 binary
+# -----------------------------------------------------------------------------
+FROM golang:1.25-alpine AS builder
+
+ARG VERSION=1.0.0
+ARG TARGETOS=linux
+ARG TARGETARCH=amd64
+
+WORKDIR /src
+
+COPY gateway/go.mod ./
+COPY gateway/ ./
+
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+    go build -trimpath \
+      -ldflags="-s -w -X main.version=${VERSION}" \
+      -o /out/tokenforge-gateway \
+      ./cmd/tokenforge-gateway
+
+# -----------------------------------------------------------------------------
+# Stage 2: Minimal distroless non-root static runtime
+# -----------------------------------------------------------------------------
+FROM gcr.io/distroless/static-debian12:nonroot AS runtime
+
+LABEL org.opencontainers.image.title="tokenforge-gateway" \
+      org.opencontainers.image.description="TokenForge Go 1.25 Sovereign Edge Data Plane (Gradient2 + CoDel + Async Shadow)" \
+      org.opencontainers.image.version="1.0.0"
+
+COPY --from=builder /out/tokenforge-gateway /usr/local/bin/tokenforge-gateway
+
+USER 65532:65532
+
+EXPOSE 8081
+
+HEALTHCHECK --interval=15s --timeout=3s --start-period=5s --retries=3 \
+  CMD ["/usr/local/bin/tokenforge-gateway", "healthcheck", "--url", "http://127.0.0.1:8081/edge/health"]
+
+ENTRYPOINT ["/usr/local/bin/tokenforge-gateway"]
+CMD ["serve", "--addr", ":8081", "--upstream", "http://security-engine:8080", "--shadow-rate", "0.1"]

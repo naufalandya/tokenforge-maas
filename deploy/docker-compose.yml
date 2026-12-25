@@ -1,0 +1,152 @@
+# TokenForge Sovereign MaaS & TaaS — Full Production Stack
+# Start: docker compose -f deploy/docker-compose.yml up --build -d
+# Gateway (OpenAI Data Plane): http://localhost:8081/v1/chat/completions
+# Edge Metrics & Health:       http://localhost:8081/edge/metrics
+# Command Center & Control:    http://localhost:8080/
+
+name: tokenforge-sovereign
+
+services:
+  gateway:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.gateway
+      args:
+        VERSION: "1.0.0"
+    image: tokenforge-gateway:1.0.0
+    container_name: tokenforge-gateway
+    restart: unless-stopped
+    ports:
+      - "8081:8081"
+    command:
+      - "serve"
+      - "--addr=:8081"
+      - "--upstream=http://security-engine:8080"
+      - "--shadow-rate=0.1"
+      - "--initial-limit=32"
+      - "--min-limit=4"
+      - "--max-limit=256"
+      - "--codel-target=50ms"
+      - "--codel-interval=100ms"
+    environment:
+      TOKENFORGE_GATEWAY_ADDR: ":8081"
+      TOKENFORGE_UPSTREAM_URL: "http://security-engine:8080"
+      TOKENFORGE_SHADOW_UPSTREAM: "${TOKENFORGE_SHADOW_UPSTREAM:-}"
+      TOKENFORGE_SHADOW_RATE: "${TOKENFORGE_SHADOW_RATE:-0.1}"
+    depends_on:
+      security-engine:
+        condition: service_healthy
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["/usr/local/bin/tokenforge-gateway", "healthcheck", "--url", "http://127.0.0.1:8081/edge/health"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    networks:
+      - tokenforge-sovereign
+
+  security-engine:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.backend
+    image: tokenforge-security-engine:1.0.0
+    container_name: tokenforge-security-engine
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      TOKENFORGE_DB_PATH: "/var/lib/tokenforge/tokenforge.db"
+      TOKENFORGE_WORM_PATH: "/var/lib/tokenforge/worm_audit.jsonl"
+      TOKENFORGE_KEY_DIR: "/var/lib/tokenforge/keys"
+      TOKENFORGE_WEB_DIST: "/app/web/dist"
+      TOKENFORGE_DEFAULT_BACKEND: "${TOKENFORGE_DEFAULT_BACKEND:-mock}"
+      TOKENFORGE_POSTGRES_DSN: "postgresql://tokenforge:${POSTGRES_PASSWORD:-tokenforge_sovereign_dev}@postgres:5432/tokenforge"
+      TOKENFORGE_REDIS_URL: "redis://redis:6379/0"
+      OLLAMA_BASE_URL: "${OLLAMA_BASE_URL:-http://host.docker.internal:11434}"
+      VLLM_BASE_URL: "${VLLM_BASE_URL:-}"
+    volumes:
+      - tokenforge_worm_data:/var/lib/tokenforge
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import sys, urllib.request; r = urllib.request.urlopen('http://127.0.0.1:8080/api/v1/health', timeout=3); sys.exit(0 if r.status == 200 else 1)",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    networks:
+      - tokenforge-sovereign
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: tokenforge-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: tokenforge
+      POSTGRES_USER: tokenforge
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-tokenforge_sovereign_dev}"
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - tokenforge_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tokenforge -d tokenforge"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - tokenforge-sovereign
+
+  redis:
+    image: redis:7-alpine
+    container_name: tokenforge-redis
+    restart: unless-stopped
+    command:
+      - "redis-server"
+      - "--appendonly"
+      - "yes"
+      - "--maxmemory"
+      - "512mb"
+      - "--maxmemory-policy"
+      - "allkeys-lru"
+    volumes:
+      - tokenforge_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    networks:
+      - tokenforge-sovereign
+
+volumes:
+  # Persistent WORM tamper-evident audit ledger + Ed25519 keys + SQLite WAL state
+  tokenforge_worm_data:
+    driver: local
+  tokenforge_pg_data:
+    driver: local
+  tokenforge_redis_data:
+    driver: local
+
+networks:
+  tokenforge-sovereign:
+    driver: bridge

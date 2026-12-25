@@ -1,0 +1,166 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --tf-paper: #ffffff;
+    --tf-rail: #f4f3ef;
+    --tf-well: #f9f8f5;
+    --tf-ink: #141413;
+    --tf-secondary: #57534e;
+    --tf-muted: #78716c;
+    --tf-rule: #e4e1da;
+    --tf-rule-strong: #cfcbc2;
+    --tf-ok: #0f766e;
+    --tf-warn: #a16207;
+    --tf-err: #b91c1c;
+    --tf-info: #0f4c81;
+  }
+
+  html,
+  body {
+    background-color: var(--tf-paper);
+    color: var(--tf-ink);
+    font-family: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    font-size: 14px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  button,
+  [role='button'],
+  select,
+  input[type='checkbox'] {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: 2px solid #141413;
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  /* Architectural surface — crisp hairline, no bubbly shadows */
+  .tf-card {
+    @apply bg-white border border-[#E4E1DA] rounded-[4px];
+  }
+
+  .tf-well {
+    @apply bg-[#F9F8F5] border border-[#E4E1DA] rounded-[4px];
+  }
+
+  .tf-section-bar {
+    @apply px-4 py-2.5 border-b border-[#E4E1DA] bg-[#F9F8F5] flex flex-wrap items-center justify-between gap-2;
+  }
+
+  .tf-label {
+    @apply text-[11px] font-medium tracking-[0.02em] text-[#57534E];
+  }
+
+  .tf-kicker {
+    @apply text-[11px] font-mono font-medium uppercase tracking-[0.08em] text-[#78716C];
+  }
+
+  .tf-mono-num {
+    @apply font-mono tabular-nums;
+  }
+
+  .tf-page-title {
+    @apply text-[20px] font-semibold tracking-[-0.02em] text-[#141413] leading-tight;
+  }
+
+  .tf-page-sub {
+    @apply text-[13px] text-[#57534E] mt-1 leading-relaxed;
+  }
+
+  /* Buttons — disciplined carbon ink primary, warm stone secondary */
+  .tf-btn-primary {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-[4px] bg-[#141413] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#292826] active:bg-black disabled:opacity-45 disabled:cursor-not-allowed transition-colors duration-150;
+  }
+
+  .tf-btn-accent {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-[4px] bg-[#0F4C81] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#0B3B65] active:bg-[#082D4E] disabled:opacity-45 disabled:cursor-not-allowed transition-colors duration-150;
+  }
+
+  .tf-btn-secondary {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-[4px] bg-white border border-[#D6D2C9] px-3 py-1.5 text-xs font-medium text-[#141413] hover:bg-[#F4F3EF] hover:border-[#B8B3A8] active:bg-[#EBE8E1] disabled:opacity-45 disabled:cursor-not-allowed transition-colors duration-150;
+  }
+
+  .tf-btn-danger {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-[4px] bg-white border border-[#E5B4B4] px-2.5 py-1.5 text-xs font-medium text-[#B91C1C] hover:bg-[#FEF2F2] hover:border-[#DC2626] active:bg-[#FEE2E2] disabled:opacity-45 disabled:cursor-not-allowed transition-colors duration-150;
+  }
+
+  /* Data table baseline */
+  .tf-table {
+    @apply w-full text-left border-collapse text-xs;
+  }
+
+  .tf-table thead tr {
+    @apply border-b border-[#E4E1DA] bg-[#F9F8F5] text-[11px] font-medium text-[#57534E];
+  }
+
+  .tf-table tbody {
+    @apply divide-y divide-[#EFECE6];
+  }
+
+  .tf-table tbody tr {
+    @apply hover:bg-[#F9F8F5]/80 transition-colors duration-100;
+  }
+}
+
+/* Precision scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #d6d2c9;
+  border-radius: 2px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #a8a29e;
+}
+
+/* Minimal hairline range slider */
+input[type='range'].tf-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 3px;
+  border-radius: 2px;
+  background: #e4e1da;
+  outline: none;
+}
+input[type='range'].tf-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 2px;
+  background: #141413;
+  border: 1.5px solid #ffffff;
+  box-shadow: 0 0 0 1px #141413;
+  cursor: pointer;
+}
+input[type='range'].tf-slider::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border-radius: 2px;
+  background: #141413;
+  border: 1.5px solid #ffffff;
+  box-shadow: 0 0 0 1px #141413;
+  cursor: pointer;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

@@ -1,0 +1,234 @@
+# TokenForge Sovereign MaaS & TaaS — Declarative Kong DB-less Configuration
+# Load with: KONG_DATABASE=off KONG_DECLARATIVE_CONFIG=/etc/kong/tokenforge-kong.yml
+#
+# Routes /v1/* OpenAI-compatible traffic through the Go 1.25 TokenForge Edge Gateway
+# (Gradient2 + CoDel + Shadow Replay) with tenant header injection & rate limiting.
+_format_version: "3.0"
+_transform: true
+
+upstreams:
+  - name: tokenforge-edge-gateway-upstream
+    algorithm: least-connections
+    healthchecks:
+      active:
+        type: http
+        http_path: /edge/health
+        healthy:
+          interval: 10
+          successes: 2
+          http_statuses: [200]
+        unhealthy:
+          interval: 5
+          http_failures: 3
+          timeouts: 3
+    targets:
+      - target: gateway:8081
+        weight: 100
+
+  - name: tokenforge-control-plane-upstream
+    algorithm: round-robin
+    healthchecks:
+      active:
+        type: http
+        http_path: /api/v1/health
+        healthy:
+          interval: 15
+          successes: 2
+          http_statuses: [200]
+        unhealthy:
+          interval: 5
+          http_failures: 3
+    targets:
+      - target: security-engine:8080
+        weight: 100
+
+services:
+  - name: tokenforge-openai-data-plane
+    host: tokenforge-edge-gateway-upstream
+    protocol: http
+    port: 8081
+    connect_timeout: 5000
+    read_timeout: 65000
+    write_timeout: 65000
+    retries: 0 # Prevent retry storms; TokenForge Go Edge handles adaptive load shedding
+    routes:
+      # Regulated FSI tier (CRITICAL priority -> protected by CoDel reserve slots)
+      - name: openai-v1-regulated-fsi
+        paths:
+          - ~/fsi/v1(/.*)
+        strip_path: false
+        regex_priority: 200
+        methods: [GET, POST, OPTIONS]
+        plugins:
+          - name: request-transformer
+            config:
+              replace:
+                uri: /v1$(uri_captures[1])
+                headers:
+                  - "X-Tenant-ID:bank-mandiri-fsi"
+                  - "X-Enforcement-Profile:regulated-fsi"
+              add:
+                headers:
+                  - "X-TokenForge-Ingress:kong-sovereign"
+          - name: rate-limiting
+            config:
+              minute: 600
+              hour: 25000
+              policy: local
+              fault_tolerant: true
+              hide_client_headers: false
+
+      # Government Sovereign tier (CRITICAL priority)
+      - name: openai-v1-gov-sovereign
+        paths:
+          - ~/gov/v1(/.*)
+        strip_path: false
+        regex_priority: 200
+        methods: [GET, POST, OPTIONS]
+        plugins:
+          - name: request-transformer
+            config:
+              replace:
+                uri: /v1$(uri_captures[1])
+                headers:
+                  - "X-Tenant-ID:komdigi-sovereign"
+                  - "X-Enforcement-Profile:gov-sovereign"
+              add:
+                headers:
+                  - "X-TokenForge-Ingress:kong-sovereign"
+          - name: rate-limiting
+            config:
+              minute: 400
+              hour: 15000
+              policy: local
+              fault_tolerant: true
+              hide_client_headers: false
+
+      # Standard OpenAI-compatible /v1/* route (defaults unauthenticated/dev traffic to growth-builder)
+      - name: openai-v1-default
+        paths:
+          - /v1
+        strip_path: false
+        regex_priority: 100
+        methods: [GET, POST, OPTIONS]
+        plugins:
+          - name: request-transformer
+            config:
+              add:
+                headers:
+                  - "X-Tenant-ID:growth-builder-default"
+                  - "X-Enforcement-Profile:growth-builder"
+                  - "X-TokenForge-Ingress:kong-sovereign"
+          - name: rate-limiting
+            config:
+              minute: 120
+              hour: 3000
+              policy: local
+              fault_tolerant: true
+              hide_client_headers: false
+
+  - name: tokenforge-control-plane
+    host: tokenforge-control-plane-upstream
+    protocol: http
+    port: 8080
+    connect_timeout: 5000
+    read_timeout: 30000
+    write_timeout: 30000
+    routes:
+      - name: control-plane-api
+        paths:
+          - /api/v1
+        strip_path: false
+        methods: [GET, POST, PUT, DELETE, OPTIONS]
+        plugins:
+          - name: rate-limiting
+            config:
+              minute: 300
+              policy: local
+
+consumers:
+  - username: bank-mandiri-fsi
+    custom_id: tenant-fsi-001
+    keyauth_credentials:
+      - key: tf-kong-fsi-demo-key
+    plugins:
+      - name: request-transformer
+        config:
+          replace:
+            headers:
+              - "X-Tenant-ID:bank-mandiri-fsi"
+              - "X-Enforcement-Profile:regulated-fsi"
+      - name: rate-limiting
+        config:
+          minute: 1000
+          hour: 40000
+          policy: local
+
+  - username: komdigi-sovereign
+    custom_id: tenant-gov-001
+    keyauth_credentials:
+      - key: tf-kong-gov-demo-key
+    plugins:
+      - name: request-transformer
+        config:
+          replace:
+            headers:
+              - "X-Tenant-ID:komdigi-sovereign"
+              - "X-Enforcement-Profile:gov-sovereign"
+      - name: rate-limiting
+        config:
+          minute: 600
+          hour: 25000
+          policy: local
+
+  - username: startup-builder
+    custom_id: tenant-growth-001
+    keyauth_credentials:
+      - key: tf-kong-growth-demo-key
+    plugins:
+      - name: request-transformer
+        config:
+          replace:
+            headers:
+              - "X-Tenant-ID:startup-builder"
+              - "X-Enforcement-Profile:growth-builder"
+      - name: rate-limiting
+        config:
+          minute: 60
+          hour: 1500
+          policy: local
+
+plugins:
+  - name: correlation-id
+    config:
+      header_name: X-TokenForge-Edge-Request-ID
+      generator: uuid#counter
+      echo_downstream: true
+
+  - name: cors
+    config:
+      origins:
+        - "http://localhost:8080"
+        - "http://127.0.0.1:8080"
+        - "http://localhost:5173"
+      methods: [GET, POST, OPTIONS]
+      headers:
+        - Authorization
+        - Content-Type
+        - X-Tenant-ID
+        - X-Enforcement-Profile
+        - X-Session-ID
+        - X-Bypass-Cache
+      exposed_headers:
+        - X-TokenForge-Trace-ID
+        - X-TokenForge-Tenant
+        - X-TokenForge-Profile
+        - X-TokenForge-Cache
+        - X-TokenForge-PII-Redacted
+        - X-TokenForge-Guard-Latency-Ms
+        - X-TokenForge-Cost-USD
+        - X-TokenForge-Edge-Priority
+        - X-TokenForge-Edge-Limit
+        - X-TokenForge-Edge-Shadow
+      credentials: true
+      max_age: 3600
