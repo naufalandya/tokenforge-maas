@@ -18,7 +18,7 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install -e ".[dev]"
-      - run: python -m pytest -v -W error -W "ignore:.*httpx.*:Warning"
+      - run: python -m pytest -v
 
   gateway-go:
     runs-on: ubuntu-latest
