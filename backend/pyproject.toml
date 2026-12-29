@@ -31,4 +31,5 @@ pythonpath = ["src"]
 addopts = "-ra -p no:asyncio"
 filterwarnings = [
     "ignore:.*httpx.*:Warning",
+    "error",
 ]
