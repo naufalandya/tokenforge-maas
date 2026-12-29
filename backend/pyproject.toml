@@ -29,3 +29,6 @@ where = ["src"]
 testpaths = ["tests"]
 pythonpath = ["src"]
 addopts = "-ra -p no:asyncio"
+filterwarnings = [
+    "ignore:.*httpx.*:DeprecationWarning:starlette.*",
+]
